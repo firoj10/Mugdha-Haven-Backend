@@ -25,7 +25,7 @@ const added = await transaction(async (conn) => {
 
   await conn.query(
     `INSERT INTO products
-       (id, slug, name, brand_id, category_id, price, compare_at, rating, is_featured,
+       (id, slug, sku, name, brand_id, category_id, price, compare_at, rating, is_featured,
         stock, description_en, description_bn, image, search_text)
      VALUES ?`,
     [
@@ -33,6 +33,7 @@ const added = await transaction(async (conn) => {
         // Keep the mock ids, so carts and wishlists saved in browsers still match.
         Number(p.id),
         p.slug,
+        `MH-${String(p.id).padStart(5, "0")}`,
         p.name,
         brands.get(p.brand),
         categories.get(p.category),
@@ -47,6 +48,12 @@ const added = await transaction(async (conn) => {
         searchText(p),
       ]),
     ]
+  );
+  // The opening stock goes into the stock ledger, so ledger and stock always agree.
+  await conn.query(
+    `INSERT INTO stock_movements (product_id, qty_change, balance_after, reason, ref_type, note)
+     VALUES ?`,
+    [fresh.map((p) => [Number(p.id), INITIAL_STOCK, INITIAL_STOCK, "opening", "system", "Opening balance"])]
   );
   return fresh.length;
 });

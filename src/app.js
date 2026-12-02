@@ -10,6 +10,10 @@ import { access } from "./routes/access.js";
 import { admin } from "./routes/admin.js";
 import { auth } from "./routes/auth.js";
 import { catalog } from "./routes/catalog.js";
+import { customers } from "./routes/customers.js";
+import { accounts, reports } from "./routes/finance.js";
+import { inventory } from "./routes/inventory.js";
+import { pos } from "./routes/pos.js";
 import { shop } from "./routes/shop.js";
 
 export const app = express();
@@ -31,6 +35,11 @@ app.use("/api", catalog);
 app.use("/api", loadSession);
 app.use("/api/auth", auth);
 app.use("/api/admin", requireAuth, admin, access);
+app.use("/api/pos", requireAuth, pos);
+app.use("/api/customers", requireAuth, customers);
+app.use("/api/inventory", requireAuth, inventory);
+app.use("/api/accounts", requireAuth, accounts);
+app.use("/api/reports", requireAuth, reports);
 app.use("/api", shop);
 
 app.use((_req, res) => res.status(404).json({ error: "Not found" }));

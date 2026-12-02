@@ -2,7 +2,7 @@
 // on a database whose name ends in "_test".
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { client, login, query, signup, superAdmin } from "./helpers.js";
+import { booksBalance, client, login, query, setStock, signup, superAdmin } from "./helpers.js";
 
 const guest = client();
 const api = (path, opts) => guest.api(path, opts);
@@ -103,7 +103,7 @@ test("order uses database prices, reduces stock, and can be tracked", async () =
 
 test("a failed order changes nothing", async () => {
   const before = await stockOf(2);
-  await query("UPDATE products SET stock = 0 WHERE id = 3");
+  await setStock(3, 0);
   const res = await api("/orders", {
     method: "POST",
     body: { ...customer, items: [{ productId: 2, qty: 1 }, { productId: 3, qty: 1 }] },
@@ -113,7 +113,7 @@ test("a failed order changes nothing", async () => {
 });
 
 test("concurrent buyers cannot oversell", async () => {
-  await query("UPDATE products SET stock = 3 WHERE id = 4");
+  await setStock(4, 3);
   const results = await Promise.all(
     Array.from({ length: 8 }, () =>
       api("/orders", { method: "POST", body: { ...customer, items: [{ productId: 4, qty: 1 }] } })
@@ -166,4 +166,8 @@ test("admin manages products and cancelling restores stock", async () => {
 
   assert.equal((await boss.del(`/admin/products/${id}`)).status, 204);
   assert.equal((await api(`/products/${slug}`)).status, 404);
+});
+
+test("the books add up after all shop activity", async () => {
+  await booksBalance();
 });

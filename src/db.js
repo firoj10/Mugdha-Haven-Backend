@@ -10,6 +10,14 @@ export const pool = mysql.createPool({
   enableKeepAlive: true,
   charset: "utf8mb4",
   decimalNumbers: true, // DECIMAL -> number, as the frontend expects
+  timezone: config.timeZone, // how JS Dates are read and written
+  dateStrings: ["DATE"], // a calendar day stays "2026-12-02", never a shifted Date
+});
+
+// NOW() and CURDATE() must use the shop's time zone, or the daily totals land on
+// the wrong day when the database server runs in another zone.
+pool.pool.on("connection", (conn) => {
+  conn.query(`SET time_zone = '${config.timeZone}'`);
 });
 
 // execute() = server-side prepared statement: parsed once per connection, and

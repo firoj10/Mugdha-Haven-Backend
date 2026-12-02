@@ -3,6 +3,10 @@ import { config } from "../config.js";
 import { query, transaction } from "../db.js";
 import { clearCache } from "./cache.js";
 import { HttpError } from "./http.js";
+import { dec, toPaisa } from "./money.js";
+import {
+  applyStock, bumpDailyPayments, bumpDailySales, paymentMethods, postMoney,
+} from "./pos/core.js";
 
 const placeholders = (n) => Array(n).fill("?").join(",");
 
@@ -18,11 +22,10 @@ export async function createOrder(input, userId) {
   const ids = [...wanted.keys()].sort((a, b) => a - b);
 
   const order = await transaction(async (conn) => {
-    // FOR UPDATE: two buyers cannot both take the last item.
     const [products] = await conn.execute(
-      `SELECT id, name, price, stock FROM products
+      `SELECT id, name, price, cost_price, stock FROM products
        WHERE id IN (${placeholders(ids.length)}) AND is_active = 1
-       ORDER BY id FOR UPDATE`,
+       ORDER BY id`,
       ids
     );
     if (products.length !== ids.length) {
@@ -33,6 +36,8 @@ export async function createOrder(input, userId) {
         ids.filter((id) => !found.has(id)).map((id) => ({ productId: String(id) }))
       );
     }
+    // A friendly list of everything that is short. The conditional UPDATE below is
+    // what really protects the last item from two buyers at once.
     const short = products.filter((p) => p.stock < wanted.get(p.id));
     if (short.length) {
       throw new HttpError(
@@ -44,12 +49,16 @@ export async function createOrder(input, userId) {
 
     // Prices come from the database only; whatever the client sends is ignored.
     // Add in paisa to avoid floating point drift.
-    const subtotalPaisa = products.reduce(
-      (sum, p) => sum + Math.round(p.price * 100) * wanted.get(p.id),
-      0
-    );
-    const subtotal = subtotalPaisa / 100;
-    const total = (subtotalPaisa + Math.round(config.deliveryFee * 100)) / 100;
+    const lines = products.map((p) => ({
+      productId: p.id,
+      name: p.name,
+      qty: wanted.get(p.id),
+      unitPaisa: toPaisa(p.price),
+      costPaisa: toPaisa(p.cost_price),
+    }));
+    const subtotalPaisa = lines.reduce((sum, l) => sum + l.unitPaisa * l.qty, 0);
+    const deliveryPaisa = toPaisa(config.deliveryFee);
+    const totalPaisa = subtotalPaisa + deliveryPaisa;
     const orderNo = newOrderNo();
 
     const [{ insertId }] = await conn.execute(
@@ -57,39 +66,41 @@ export async function createOrder(input, userId) {
          (order_no, user_id, customer_name, phone, address, city, note,
           subtotal, delivery_fee, total)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        orderNo,
-        userId,
-        input.customerName,
-        input.phone,
-        input.address,
-        input.city,
-        input.note ?? null,
-        subtotal,
-        config.deliveryFee,
-        total,
-      ]
+      [orderNo, userId, input.customerName, input.phone, input.address, input.city, input.note ?? null,
+       dec(subtotalPaisa), dec(deliveryPaisa), dec(totalPaisa)]
     );
 
-    // All lines in one INSERT, all stock changes in one UPDATE.
+    await applyStock(
+      conn,
+      lines.map((l) => ({ productId: l.productId, delta: -l.qty, name: l.name })),
+      { reason: "online_sale", refType: "order", refId: insertId, userId }
+    );
     await conn.query(
-      "INSERT INTO order_items (order_id, product_id, product_name, unit_price, qty) VALUES ?",
-      [products.map((p) => [insertId, p.id, p.name, p.price, wanted.get(p.id)])]
+      "INSERT INTO order_items (order_id, product_id, product_name, unit_price, qty, cost_price) VALUES ?",
+      [lines.map((l) => [insertId, l.productId, l.name, dec(l.unitPaisa), l.qty, dec(l.costPaisa)])]
     );
-    await conn.execute(
-      `UPDATE products
-       SET stock = stock - CASE id ${ids.map(() => "WHEN ? THEN ?").join(" ")} END
-       WHERE id IN (${placeholders(ids.length)})`,
-      [...ids.flatMap((id) => [id, wanted.get(id)]), ...ids]
-    );
+    await bumpDailySales(conn, {
+      channel: "online",
+      orders: 1,
+      itemsQty: lines.reduce((s, l) => s + l.qty, 0),
+      gross: subtotalPaisa,
+      delivery: deliveryPaisa,
+      net: totalPaisa,
+      cost: lines.reduce((s, l) => s + l.costPaisa * l.qty, 0),
+    });
 
-    return { orderNo, status: "pending", subtotal, deliveryFee: config.deliveryFee, total };
+    return {
+      orderNo,
+      status: "pending",
+      subtotal: subtotalPaisa / 100,
+      deliveryFee: deliveryPaisa / 100,
+      total: totalPaisa / 100,
+    };
   });
 
   clearCache(); // stock changed
   return order;
 }
-
 const ORDER_COLUMNS = `
   id, order_no, customer_name, phone, address, city, note, status,
   subtotal, delivery_fee, total, created_at`;
@@ -151,23 +162,54 @@ const NEXT_STATUS = {
 export async function updateOrderStatus(orderNo, status, onChange) {
   await transaction(async (conn) => {
     const [[order]] = await conn.execute(
-      "SELECT id, status FROM orders WHERE order_no = ? FOR UPDATE",
+      `SELECT id, status, channel, subtotal, delivery_fee, total,
+              DATE_FORMAT(created_at, '%Y-%m-%d') AS day
+       FROM orders WHERE order_no = ? FOR UPDATE`,
       [orderNo]
     );
-    if (!order) throw new HttpError(404, "Order not found");
-    if (!NEXT_STATUS[order.status].includes(status)) {
+    if (!order || order.channel !== "online") throw new HttpError(404, "Order not found");
+    if (!(NEXT_STATUS[order.status] ?? []).includes(status)) {
       throw new HttpError(409, `Cannot change status from ${order.status} to ${status}`);
     }
     await conn.execute("UPDATE orders SET status = ? WHERE id = ?", [status, order.id]);
     await onChange?.(conn, order.status);
 
     if (status === "cancelled") {
-      await conn.execute(
-        `UPDATE products p
-         JOIN order_items i ON i.product_id = p.id AND i.order_id = ?
-         SET p.stock = p.stock + i.qty`,
+      const [items] = await conn.execute(
+        "SELECT product_id, product_name, qty, cost_price FROM order_items WHERE order_id = ?",
         [order.id]
       );
+      await applyStock(
+        conn,
+        items.map((i) => ({ productId: i.product_id, delta: i.qty, name: i.product_name })),
+        { reason: "cancel", refType: "order", refId: order.id }
+      );
+      // Take the order back out of the day it was counted in.
+      await bumpDailySales(conn, {
+        date: order.day,
+        channel: "online",
+        orders: -1,
+        itemsQty: -items.reduce((s, i) => s + i.qty, 0),
+        gross: -toPaisa(order.subtotal),
+        delivery: -toPaisa(order.delivery_fee),
+        net: -toPaisa(order.total),
+        cost: -items.reduce((s, i) => s + toPaisa(i.cost_price) * i.qty, 0),
+      });
+    }
+
+    if (status === "delivered") {
+      // Cash on delivery: the money is collected now.
+      const cash = (await paymentMethods(conn)).get("cash");
+      const paisa = toPaisa(order.total);
+      if (paisa > 0) {
+        await conn.execute(
+          "INSERT INTO payments (kind, order_id, method_code, account_id, amount) VALUES ('sale', ?, ?, ?, ?)",
+          [order.id, cash.code, cash.account_id, dec(paisa)]
+        );
+        await postMoney(conn, [{ accountId: cash.account_id, paisa, sourceType: "sale", sourceId: order.id, note: `Cash on delivery ${orderNo}` }]);
+        await bumpDailyPayments(conn, { methodCode: cash.code, received: paisa });
+      }
+      await conn.execute("UPDATE orders SET paid_total = total WHERE id = ?", [order.id]);
     }
   });
   if (status === "cancelled") clearCache();

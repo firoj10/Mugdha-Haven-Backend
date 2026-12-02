@@ -30,3 +30,17 @@ export const hashPassword = (password) => bcrypt.hash(password, BCRYPT_COST);
 // Compared against when the email is unknown, so response time does not reveal
 // which emails are registered.
 export const DUMMY_HASH = bcrypt.hashSync("not-a-real-password", BCRYPT_COST);
+
+// Bangladeshi mobile number, stored without +88.
+export const bdPhone = z
+  .string()
+  .transform((v) => v.replace(/[\s-]/g, "").replace(/^\+?88/, ""))
+  .pipe(z.string().regex(/^01[3-9]\d{8}$/, "Invalid Bangladeshi mobile number"));
+
+// Keyset paging: "give me the rows before this id".
+export const keyset = {
+  before: z.coerce.number().int().positive().optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(30),
+};
+
+export const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD");

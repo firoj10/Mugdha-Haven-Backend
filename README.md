@@ -162,3 +162,40 @@ npm run db:setup && npm run db:seed && npm test
 $env:DB_NAME="mugdha_haven_test"
 npm run db:setup; npm run db:seed; npm test
 ```
+
+## Counter (POS), stock, customers and money
+
+Full reasoning: `../docs/02-DATABASE.md`. Money is handled in whole paisa; every change
+to stock or money writes a ledger row in the same transaction.
+
+| Method | Path | Permission | Notes |
+|---|---|---|---|
+| GET | `/api/pos/catalog` | `pos.sell` | the whole catalog, once (no cost price) |
+| GET | `/api/pos/changes?since=` | `pos.sell` | only products changed since a time |
+| GET | `/api/pos/lookup?code=` | `pos.sell` | barcode or SKU |
+| GET | `/api/pos/payment-methods`, `/api/pos/expense-categories` | `pos.sell` | |
+| GET | `/api/pos/shift` | `pos.sell` | your open shift and its running totals |
+| POST | `/api/pos/shift/open`, `/api/pos/shift/close` | `pos.shift` | `openingCash` / `countedCash` |
+| POST | `/api/pos/cash` | `pos.shift` (in, out) or `expenses.create` | `type`, `amount`, `note`, `categoryId?` |
+| POST | `/api/pos/sales` | `pos.sell` | `idempotencyKey` (uuid), `items`, `payments`, `discount?`, `customerId?` |
+| GET | `/api/pos/sales`, `/api/pos/sales/:orderNo` | `pos.sell` | own sales; all with `reports.sales` or `pos.refund` |
+| POST | `/api/pos/sales/:orderNo/return` | `pos.refund` | `items`, `reason`, `method` |
+| GET, POST, DELETE | `/api/pos/held` | `pos.sell` | bills set aside |
+| GET | `/api/inventory/summary`, `/low`, `/movements` | `inventory.view` | |
+| POST | `/api/inventory/adjust` | `inventory.adjust` | `productId`, `mode` (set, add, remove), `quantity`, `reason`, `note` |
+| GET, POST, PATCH | `/api/customers`, `/api/customers/:id` | `customers.view` / `customers.manage` | `?q=` searches phone or name |
+| GET | `/api/customers/:id/ledger` | `customers.view` | |
+| POST | `/api/customers/:id/collect` | `customers.manage` | needs an open shift |
+| GET | `/api/accounts`, `/api/accounts/:id/ledger` | `accounts.view` | |
+| GET | `/api/reports/sales`, `/payments`, `/shifts` | `reports.sales` | `from`, `to`; cost and profit need `reports.profit` |
+
+Long lists use keyset paging: pass `before=<next>` from the previous page.
+
+## Scripts
+
+`npm run db:setup` (create, migrate, sync permissions), `db:seed`, `admin:create`,
+`db:backup`, `test`, `perf`. Migrations live in `db/migrations`; a file that has run
+is never edited.
+
+Set `STORE_TIME_ZONE` (default `+06:00`), `RETURN_DAYS` (7) and
+`POS_MAX_DISCOUNT_PERCENT` (10) in `.env` if needed.

@@ -204,7 +204,9 @@ test("separate permissions for confirming and cancelling, and for hiding product
   const path = `/admin/orders/${order.body.data.orderNo}`;
   assert.equal((await clerk.patch(path, { status: "cancelled" })).status, 403);
   assert.equal((await clerk.patch(path, { status: "confirmed" })).status, 200);
-  assert.equal((await clerk.patch("/admin/products/6", { stock: 40 })).status, 200);
+  assert.equal((await clerk.patch("/admin/products/6", { price: 1401 })).status, 200);
+  // stock is changed through inventory.adjust, so the clerk cannot touch it here
+  assert.equal((await clerk.patch("/admin/products/6", { stock: 40 })).status, 403);
   assert.equal((await clerk.patch("/admin/products/6", { active: false })).status, 403);
   assert.ok((await clerk.api("/admin/products?limit=100")).body.data.every((p) => "stock" in p));
 });

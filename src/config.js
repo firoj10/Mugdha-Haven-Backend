@@ -22,6 +22,12 @@ export const config = {
   },
   authRateLimit: Number(env.AUTH_RATE_LIMIT ?? 20),
   deliveryFee: Number(env.DELIVERY_FEE ?? 0),
+  // Every connection uses this offset, so "today" means the same day everywhere.
+  timeZone: env.STORE_TIME_ZONE ?? "+06:00",
+  returnDays: Number(env.RETURN_DAYS ?? 7),
+  // A cashier with pos.discount may give up to this much off a bill (percent).
+  // More needs pos.discount_unlimited.
+  maxDiscountPercent: Number(env.POS_MAX_DISCOUNT_PERCENT ?? 10),
   cacheTtlMs: Number(env.CACHE_TTL_SECONDS ?? 60) * 1000,
   // Set to the number of reverse proxies in front of the app (nginx = 1),
   // otherwise rate limiting sees every visitor as the proxy's IP.

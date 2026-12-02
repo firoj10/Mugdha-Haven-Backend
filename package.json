@@ -10,8 +10,10 @@
     "dev": "node --watch src/server.js",
     "start": "node src/server.js",
     "db:setup": "node scripts/db-setup.js",
+    "db:backup": "node scripts/db-backup.js",
     "db:seed": "node scripts/db-seed.js",
     "admin:create": "node scripts/create-admin.js",
+    "perf": "node scripts/perf-check.js",
     "test": "node --test --test-concurrency=1 \"test/*.test.js\""
   },
   "dependencies": {
